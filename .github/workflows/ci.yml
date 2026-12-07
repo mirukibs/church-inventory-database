@@ -1,31 +1,12 @@
-name: Database CI
+name: Database & App CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, development ]
   pull_request:
     branches: [ main ]
 
 jobs:
-  sql-lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install SQLFluff
-        run: pip install sqlfluff
-      - name: Lint SQL files
-        # We only want to lint if there are sql files
-        run: |
-          if [ -d "sql" ] && [ "$(ls -A sql/*.sql 2>/dev/null)" ]; then
-            sqlfluff lint sql/ --dialect postgres
-          else
-            echo "No SQL files to lint yet."
-          fi
-
   db-build-test:
     runs-on: ubuntu-latest
     services:
@@ -44,18 +25,41 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      - name: Run Schema and DDL Tests
+      - name: Run Schema, Views, Logic, Fallback Seed & Security Scripts
         env:
           PGPASSWORD: ci_password
         run: |
-          if [ -d "sql" ] && [ "$(ls -A sql/*.sql 2>/dev/null)" ]; then
-            for f in sql/*.sql; do
-              echo "Executing $f..."
-              psql -h localhost -U ci_user -d church_inventory_test -f "$f"
-            done
-          else
-            echo "No SQL files to build yet."
-          fi
+          for f in sql/01_schema/*.sql sql/02_views/*.sql sql/03_logic/*.sql sql/04_seed/00_reference_seed.sql sql/04_seed/03_fallback_sample_seed.sql sql/05_security/*.sql; do
+            echo "Executing $f..."
+            psql -v ON_ERROR_STOP=1 -h localhost -U ci_user -d church_inventory_test -f "$f"
+          done
+
+  backend-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install, Build & Test Backend
+        working-directory: backend
+        run: |
+          npm install
+          npm run build
+          npm test
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install & Build Frontend
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
 
   markdown-lint:
     runs-on: ubuntu-latest

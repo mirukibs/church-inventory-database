@@ -4,32 +4,39 @@
 -- ==========================================
 -- 1. DEPARTMENTS
 -- ==========================================
--- Create the two official departments
-INSERT INTO departments (name) VALUES ('Media'), ('Sound and Music') ON CONFLICT DO NOTHING;
+INSERT INTO departments (code, name)
+VALUES
+    ('DEP-001', 'Media'),
+    ('DEP-002', 'Sound and Music')
+ON CONFLICT (name) DO NOTHING;
 
 -- ==========================================
 -- 2. PEOPLE
 -- ==========================================
--- Extract unique names from owner and custodian fields (ignoring nulls and blanks)
 INSERT INTO people (name)
-SELECT DISTINCT TRIM(owner_person_id)
-FROM staging.equipment_raw
-WHERE owner_person_id IS NOT NULL AND TRIM(owner_person_id) <> ''
-UNION
-SELECT DISTINCT TRIM(custodian_person_id)
-FROM staging.equipment_raw
-WHERE custodian_person_id IS NOT NULL AND TRIM(custodian_person_id) <> '';
+SELECT DISTINCT name_val
+FROM (
+    SELECT TRIM(owner_person_id) AS name_val
+    FROM staging.equipment_raw
+    WHERE owner_person_id IS NOT NULL AND TRIM(owner_person_id) <> ''
+    UNION
+    SELECT TRIM(custodian_person_id) AS name_val
+    FROM staging.equipment_raw
+    WHERE custodian_person_id IS NOT NULL AND TRIM(custodian_person_id) <> ''
+) p
+WHERE NOT EXISTS (
+    SELECT 1 FROM people existing WHERE LOWER(existing.name) = LOWER(p.name_val)
+);
 
 -- ==========================================
 -- 3. CATEGORIES
 -- ==========================================
--- Insert parent categories first
 INSERT INTO categories (name, parent_category_id)
 SELECT DISTINCT TRIM(category), CAST(NULL AS UUID)
 FROM staging.equipment_raw
-WHERE category IS NOT NULL AND TRIM(category) <> '';
+WHERE category IS NOT NULL AND TRIM(category) <> ''
+ON CONFLICT DO NOTHING;
 
--- Insert subcategories, linking to their parents
 INSERT INTO categories (name, parent_category_id)
 SELECT DISTINCT TRIM(r.subcategory), c.category_id
 FROM staging.equipment_raw r
@@ -38,86 +45,114 @@ WHERE r.subcategory IS NOT NULL AND TRIM(r.subcategory) <> ''
 ON CONFLICT DO NOTHING;
 
 -- ==========================================
--- 4. EQUIPMENT (The core transformation)
+-- 4. EQUIPMENT (Core transformation + Quantity Anomaly expansion)
 -- ==========================================
--- We must handle the Quantity Anomaly here. 
--- If INDIVIDUAL and quantity > 1, we use generate_series to create duplicate rows.
--- If QUANTITY, we just insert the single row with the full quantity.
-
 INSERT INTO equipment (
     asset_number, asset_tag, equipment_name, category_id, brand, model, serial_number,
-    tracking_method, quantity, condition, status, ownership, 
-    owner_person_id, department_id, custodian_person_id, purchase_price_tzs, purchase_date
+    specifications, tracking_method, quantity, condition, status, ownership,
+    owner_person_id, department_id, custodian_person_id, location_id,
+    acquisition_source, purchase_price_tzs, purchase_date, notes
 )
-SELECT 
-    -- Append -idx if we are duplicating an INDIVIDUAL item, otherwise just the asset number
-    CASE 
+SELECT
+    CASE
         WHEN r.tracking_method = 'INDIVIDUAL' AND CAST(r.quantity AS INT) > 1 THEN r.equipment_id || '-' || g.idx
-        ELSE r.equipment_id 
-    END as asset_number,
-    
-    NULLIF(TRIM(r.asset_tag), '') as asset_tag,
-    
-    -- Append [Copy #] to the name for duplicates, default to 'Unknown Equipment' if missing
+        ELSE r.equipment_id
+    END AS asset_number,
+
+    NULLIF(TRIM(r.asset_tag), '') AS asset_tag,
+
     COALESCE(
-        CASE 
+        CASE
             WHEN r.tracking_method = 'INDIVIDUAL' AND CAST(r.quantity AS INT) > 1 THEN TRIM(r.equipment_name) || ' [Copy ' || g.idx || ']'
-            ELSE NULLIF(TRIM(r.equipment_name), '') 
-        END, 
+            ELSE NULLIF(TRIM(r.equipment_name), '')
+        END,
         'Unknown Equipment'
-    ) as equipment_name,
-    
-    -- Resolve Category UUID (prefer subcategory if exists, otherwise parent)
+    ) AS equipment_name,
+
     COALESCE(
+        (
+            SELECT sub.category_id
+            FROM categories sub
+            JOIN categories par ON sub.parent_category_id = par.category_id
+            WHERE sub.name = TRIM(r.subcategory) AND par.name = TRIM(r.category)
+            LIMIT 1
+        ),
         (SELECT category_id FROM categories WHERE name = TRIM(r.subcategory) LIMIT 1),
-        (SELECT category_id FROM categories WHERE name = TRIM(r.category) LIMIT 1)
-    ) as category_id,
-    
-    NULLIF(TRIM(r.brand), '') as brand,
-    NULLIF(TRIM(r.model), '') as model,
-    NULLIF(TRIM(r.serial_number), '') as serial_number,
-    
+        (SELECT category_id FROM categories WHERE name = TRIM(r.category) AND parent_category_id IS NULL LIMIT 1)
+    ) AS category_id,
+
+    NULLIF(TRIM(r.brand), '') AS brand,
+    NULLIF(TRIM(r.model), '') AS model,
+    NULLIF(TRIM(r.serial_number), '') AS serial_number,
+    NULLIF(TRIM(r.specifications), '') AS specifications,
+
     COALESCE(CAST(NULLIF(TRIM(r.tracking_method), '') AS tracking_method_enum), 'INDIVIDUAL'::tracking_method_enum),
-    
-    -- If INDIVIDUAL, force quantity to 1. If QUANTITY, keep original quantity. Default 1.
+
     COALESCE(
-        CASE 
-            WHEN r.tracking_method = 'INDIVIDUAL' THEN 1 
-            ELSE CAST(NULLIF(TRIM(r.quantity), '') AS INT) 
+        CASE
+            WHEN r.tracking_method = 'INDIVIDUAL' THEN 1
+            ELSE CAST(NULLIF(TRIM(r.quantity), '') AS INT)
         END,
         1
-    ) as quantity,
-    
+    ) AS quantity,
+
     COALESCE(CAST(NULLIF(TRIM(r.condition), '') AS condition_enum), 'UNKNOWN'::condition_enum),
     CAST(NULLIF(TRIM(r.status), '') AS status_enum),
     COALESCE(CAST(NULLIF(TRIM(r.ownership), '') AS ownership_enum), 'CHURCH'::ownership_enum),
-    
-    -- Resolve Foreign Keys
-    (SELECT person_id FROM people WHERE name = TRIM(r.owner_person_id) LIMIT 1) as owner_person_id,
-    
-    (SELECT department_id FROM departments WHERE name = 
-        CASE 
+
+    (SELECT person_id FROM people WHERE name = TRIM(r.owner_person_id) LIMIT 1) AS owner_person_id,
+
+    (SELECT department_id FROM departments WHERE name =
+        CASE
             WHEN TRIM(r.department_id) = 'DEP-001' THEN 'Media'
             WHEN TRIM(r.department_id) IN ('DEP-002', 'DEP-003') THEN 'Sound and Music'
         END
-    LIMIT 1) as department_id,
-    
-    (SELECT person_id FROM people WHERE name = TRIM(r.custodian_person_id) LIMIT 1) as custodian_person_id,
-    
-    CAST(NULLIF(TRIM(r.unit_cost_tzs), '') AS NUMERIC) as purchase_price_tzs,
-    CAST(NULLIF(TRIM(r.purchase_date), '') AS DATE) as purchase_date
-    
+    LIMIT 1) AS department_id,
+
+    (SELECT person_id FROM people WHERE name = TRIM(r.custodian_person_id) LIMIT 1) AS custodian_person_id,
+
+    (SELECT location_id FROM locations WHERE name =
+        CASE
+            WHEN TRIM(r.department_id) = 'DEP-001' THEN 'Media Control Room'
+            WHEN TRIM(r.department_id) IN ('DEP-002', 'DEP-003') THEN 'Sound Booth'
+            ELSE 'Main Equipment Store'
+        END
+    LIMIT 1) AS location_id,
+
+    CASE
+        WHEN COALESCE(CAST(NULLIF(TRIM(r.ownership), '') AS ownership_enum), 'CHURCH'::ownership_enum) = 'PERSONAL' THEN 'OTHER'::acquisition_source_enum
+        ELSE 'PURCHASE'::acquisition_source_enum
+    END AS acquisition_source,
+
+    CAST(NULLIF(TRIM(r.unit_cost_tzs), '') AS NUMERIC(14,2)) AS purchase_price_tzs,
+    CAST(NULLIF(TRIM(r.purchase_date), '') AS DATE) AS purchase_date,
+    NULLIF(TRIM(r.notes), '') AS notes
+
 FROM staging.equipment_raw r
--- The Cross Join dynamically duplicates rows for INDIVIDUAL items with quantity > 1
-CROSS JOIN generate_series(1, 
-    CASE 
+CROSS JOIN generate_series(1,
+    CASE
         WHEN r.tracking_method = 'INDIVIDUAL' AND CAST(r.quantity AS INT) > 1 THEN CAST(r.quantity AS INT)
-        ELSE 1 
+        ELSE 1
     END
-) as g(idx);
+) AS g(idx)
+ON CONFLICT (asset_number) DO NOTHING;
+
+-- Create initial active custody assignment records for imported items with a department
+INSERT INTO equipment_assignments (equipment_id, department_id, custodian_person_id, assigned_date, condition_on_assign, notes)
+SELECT
+    e.equipment_id,
+    e.department_id,
+    e.custodian_person_id,
+    COALESCE(e.purchase_date, CURRENT_DATE),
+    e.condition,
+    'Initial assignment from consolidated V1 register'
+FROM equipment e
+WHERE e.department_id IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM equipment_assignments ea WHERE ea.equipment_id = e.equipment_id AND ea.released_date IS NULL
+  );
 
 -- ==========================================
 -- 5. CLEANUP
 -- ==========================================
--- Drop the staging schema completely, leaving only pristine data.
 DROP SCHEMA staging CASCADE;

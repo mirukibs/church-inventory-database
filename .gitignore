@@ -14,3 +14,16 @@
 .venv/
 docs/playbook/
 *.xlsx
+
+# Node / Build / Backups
+node_modules/
+dist/
+coverage/
+backups/
+*.tsbuildinfo
+*.dump
+*.sql.gz
+
+# Private church inventory data directories
+sql/04_seed/data/
+docs/excel_sheets/
