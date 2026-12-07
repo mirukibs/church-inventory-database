@@ -1,17 +1,54 @@
 services:
   db:
-    image: postgres:16
+    image: postgres:16-alpine
     container_name: church_inventory_db
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-inventory_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-inventory_password}
       POSTGRES_DB: ${POSTGRES_DB:-church_inventory}
     ports:
-      - "5433:5432"
+      - "5435:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./sql:/app/sql:ro
       - ./scripts/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-inventory_admin} -d ${POSTGRES_DB:-church_inventory}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: church_inventory_api
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-inventory_admin}:${POSTGRES_PASSWORD:-inventory_password}@db:5432/${POSTGRES_DB:-church_inventory}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-church_inventory_prod_jwt_access_secret_key_change_me}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - "4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: church_inventory_web
+    ports:
+      - "3000:8080"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   pgadmin:
@@ -23,7 +60,8 @@ services:
     ports:
       - "5050:80"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

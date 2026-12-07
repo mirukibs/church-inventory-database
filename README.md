@@ -1,81 +1,62 @@
-# Church Equipment & Inventory Management Database
+# Church Equipment & Asset Management System
 
-Welcome to the central database repository for the Church Inventory Management system. 
+A full-stack, containerized **Asset Management & Tracking System** built on a strictly normalized PostgreSQL 16 database, a Clean Architecture Fastify TypeScript API, and a modern React web interface.
 
-This repository contains the physical data layer (Schema, Views, Triggers) that strictly enforces data integrity, tracks the lifecycle of church assets, and powers our frontend applications.
+## Core Capabilities
 
-## 🎯 The Mission
+- **Master Asset Registry**: Individual (`INDIVIDUAL`, `qty = 1`) and bulk (`QUANTITY`) equipment tracking, sequential `EQ-XXXXXX` numbering, physical asset tags, printable QR labels, warranty/procurement metadata, and CSV export.
+- **Locations & Movements**: Hierarchical church locations (`Main Church Campus` &rarr; rooms & stores), internal room transfers, external event checkouts, borrow request approvals, overdue alerts, and return condition inspections.
+- **Custody & Department Assignments**: Historical assignment ledger tracking department and individual custodian accountability without overwriting past custody records.
+- **Maintenance & Incident Tracking**: Corrective/preventive repair tickets with cost rollups, post-repair condition updates, and damage/loss/theft incident reporting.
+- **Consumables & Stock Ledger**: Track batteries, cables, connectors, tape, and supplies via an append-only stock movement ledger with reorder alerts.
+- **Security & Auditability**: Short-lived JWT access tokens (in memory), rotating `HttpOnly` refresh cookies with reuse detection, RBAC roles (`ADMIN`, `INVENTORY_MANAGER`, `DEPARTMENT_LEAD`, `STOREKEEPER`, `AUDITOR`, `VIEWER`), and PostgreSQL triggers logging field-level changes with actor attribution.
 
-Our goal is to maintain absolute accountability over all institutional assets. This database ensures we have reliable knowledge of:
-* What equipment the church owns.
-* Who is currently responsible for it.
-* What condition it is in, and its operational status.
-* A permanent audit trail of its lifecycle (when it broke, who moved it, and its repair history).
+## Architecture
 
-## 🏗️ Technology Stack
+- **Database (`sql/`)**: PostgreSQL 16 (`01_schema/`, `02_views/`, `03_logic/`, `04_seed/`, `05_security/`)
+- **Backend (`backend/`)**: Node.js 20 + TypeScript + Fastify + `pg` + Zod (`domain/`, `application/`, `infrastructure/`, `presentation/`)
+- **Frontend (`frontend/`)**: React 18 + TypeScript + Vite + Tailwind CSS + TanStack Query, served by unprivileged Nginx
+- **Documentation**: See [Architecture Guide](docs/architecture.md), [Domain Model](docs/domain-model.md), and [ER Model](docs/er-model.md)
 
-* **Database Engine:** PostgreSQL 16
-* **Database Administration GUI:** pgAdmin4
-* **Containerization:** Docker & Docker Compose
-* **Architecture:** Strictly Normalized (3NF+) relational model
+## Quick Start (Docker Compose)
 
-## 🚀 Getting Started (Local Development)
+1. Start the full stack (PostgreSQL, API, Web UI, pgAdmin):
+   ```bash
+   make up
+   ```
+2. Open the application:
+   - **Web App**: [http://localhost:3000](http://localhost:3000)
+   - **API Health**: [http://localhost:4000/api/health](http://localhost:4000/api/health)
+   - **pgAdmin4**: [http://localhost:5050](http://localhost:5050) (`admin@church.org` / `admin`)
+   - **PostgreSQL**: `localhost:5435` (`inventory_admin` / `church_inventory`)
 
-This project is fully containerized. The database will automatically initialize itself and run all necessary SQL migration scripts upon startup.
+### Default Seeded Accounts
 
-### 1. Start the Environment
-To spin up the Postgres database and the pgAdmin web interface, simply run:
+| Role | Email | Password |
+| :--- | :--- | :--- |
+| `ADMIN` | `admin@church.org` | `Admin@123456` |
+| `INVENTORY_MANAGER` | `manager@church.org` | `Manager@123456` |
+| `STOREKEEPER` | `usher@church.org` | `Usher@123456` |
+| `AUDITOR` | `pastor@church.org` | `Pastor@123456` |
+
+## Seed Data Behavior
+
+- If `sql/04_seed/data/Equipment.csv` is present, `scripts/init-db.sh` executes the ELT staging/transform pipeline (`01_staging.sql` + `02_transform.sql`).
+- If `Equipment.csv` is absent (e.g., fresh open-source clone or CI), `scripts/init-db.sh` falls back to `03_fallback_sample_seed.sql` so the system initializes cleanly.
+
+## Operations & Verification
+
 ```bash
-make up
-```
-
-### 2. Access the Database via pgAdmin
-We bundle **pgAdmin4** to allow developers and administrators to visually inspect tables, run queries, and monitor database performance.
-
-* **URL:** [http://localhost:5050](http://localhost:5050)
-* **Email:** `admin@church.org` (or check your `.env` file)
-* **Password:** `admin` (or check your `.env` file)
-
-*Note: Once logged in, register a new server with the hostname `db`, port `5432`, and the database credentials found in your `.env` file.*
-
-### 3. Resetting the Database
-If you are developing schema changes or testing data pipelines and need a completely fresh start, you can wipe the database and re-run all initialization scripts:
-```bash
+# Reset database volume and rebuild containers
 make reset
-```
-*(Warning: This is a destructive operation that will wipe all local data and recreate the containers from scratch.)*
 
-### 4. Seed Data Requirement (Important!)
-Because actual church inventory data is private, the `*.csv` files are intentionally ignored by Git (via `.gitignore`). 
-
-When another developer clones this repository, they will not have the initial data required by the ETL pipeline. Before running `make up` for the first time, you must create a file at `sql/04_seed/data/Equipment.csv` containing the raw data, otherwise the database initialization scripts will fail to find the file during the `COPY` command.
-
-### 5. Database Shell Access
-To drop straight into a `psql` shell:
-```bash
+# Open interactive psql shell
 make shell
+
+# Run backend unit tests
+make test
+
+# Backup & restore PostgreSQL database
+make backup
+make restore FILE=backups/church_inventory_YYYYMMDD_HHMMSS.dump
 ```
-
-## 📂 Repository Structure
-
-All database logic is maintained within the `sql/` directory and executed in alphabetical order during initialization:
-
-```text
-sql/
-├── 01_schema/    # Physical DDL: Custom Types, Enums, Tables, and Constraints
-├── 02_views/     # Application Layer: Complex JOIN abstractions for the frontend
-├── 03_logic/     # Automated Actions: PL/pgSQL Functions and Audit Triggers
-└── 04_seed/      # Data Pipelines: ETL staging, transformation, and static seeding
-```
-
-## 🤝 Contributing
-
-We welcome contributions from other developers! If you are building the frontend or adding new features to the database:
-
-1. **Simplicity First (KISS):** We prefer straightforward schema designs.
-2. **Strict Data Integrity:** Rely heavily on PostgreSQL constraints (Foreign Keys, Checks) to protect the data at the lowest level rather than relying on application code.
-3. **Audit Trails:** Ensure any critical updates fire the appropriate logging triggers.
-
-## 📝 Documentation
-
-All internal architecture diagrams and database workflows are documented using Mermaid syntax within the repository.
